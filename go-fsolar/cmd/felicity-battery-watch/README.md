@@ -24,8 +24,8 @@ shared `fsolar/pkg/fsolar` library — the same code the `fsolar` CLI uses.
 
 No C compiler is needed on Windows: the build runs `CGO_ENABLED=0` and Bluetooth
 comes from [`tinygo.org/x/bluetooth`](https://tinygo.org) (WinRT / CoreBluetooth /
-BlueZ in pure Go). macOS needs Xcode (CGO); Linux needs WebKit2GTK dev headers
-(`libwebkit2gtk-4.1-dev`) or the Docker cross-compile image.
+BlueZ in pure Go). macOS needs Xcode (CGO); Linux needs CGO + GTK4 + WebKitGTK 6.0
+dev headers — or just run the Podman build below, which brings its own toolchain.
 
 `wails3 doctor` prints a toolchain report if something is missing.
 
@@ -51,12 +51,55 @@ bin/felicity-battery-watch.exe                 # Windows
 ./bin/felicity-battery-watch                   # Linux / macOS
 ```
 
+### Build for Linux (from Windows, via Podman)
+
+The stock Wails flow (`wails3 task setup:docker` + `wails3 build GOOS=linux`)
+doesn't work on this machine: there is no `docker` CLI, the stock `wails-cross`
+image ships Go 1.26 while official golang images pin `GOTOOLCHAIN=local` (this
+module needs 1.27), and `wails3 tool docker-mounts` mounts the repo at `/`,
+which shadows the container rootfs. Instead, use the slim Podman image:
+
+```sh
+pwsh .\build-linux.ps1            # from go-fsolar/  (or: pwsh go-fsolar/build-linux.ps1)
+pwsh .\build-linux.ps1 -Smoke     # + 15 s headless (Xvfb) boot test
+pwsh .\build-linux.ps1 -RebuildImage
+```
+
+It builds the frontend on the host, then builds the `wails-cross-linux` image
+once (`build/docker/Dockerfile.linux`: golang:1.27-trixie + gcc + GTK4 /
+WebKitGTK-6.0 dev + Xvfb), mounts the whole `go-fsolar/` tree at `/work` (the
+app module's `replace fsolar => ../..` needs the parent tree), and runs
+`go build -tags production` inside. Artifact:
+`cmd/felicity-battery-watch/bin/felicity-battery-watch-linux-amd64` (~11 MB, ELF).
+
+Gotchas the script already works around:
+
+- The Windows `podman` CLI mangles `-v` paths that contain spaces, so the tree
+  is mounted through a space-free junction `~\fsw-go` (created automatically).
+  Never use `wails3 tool docker-mounts` for this — it mounts the repo at `/`.
+- The `-Smoke` run needs `--privileged`: the WebKitGTK 6.0 web process is
+  bwrap-sandboxed and needs user namespaces, which a plain container denies
+  (`bwrap: Creating new namespace failed` → SIGTRAP). On a real desktop this
+  is not an issue.
+- `amd64` only: the shared `build.sh` has no arm64 C cross-compiler path on an
+  x86_64 host (an emulated arm64 container would be the follow-up).
+
+Running it on a Linux machine:
+
+```sh
+# Debian/Ubuntu — GTK4 + WebKitGTK 6.0 (bluez only needed for BLE; TCP mode works without it)
+sudo apt install libgtk-4-1t64 libwebkitgtk-6.0-0 bluez
+# Fedora
+sudo dnf install gtk4 webkitgtk6.0 bluez
+
+./felicity-battery-watch-linux-amd64                       # Bluetooth
+./felicity-battery-watch-linux-amd64 -via tcp -host 192.168.155.1 -port 53970
+```
+
 ### Other targets
 
 ```sh
 wails3 build ARCH=arm64                    # Windows ARM64
-wails3 build GOOS=linux                    # build on Linux, or:
-wails3 task setup:docker && wails3 build GOOS=linux CGO_ENABLED=1
 wails3 build GOOS=darwin                   # run this on a Mac (Xcode)
 wails3 package FORMAT=msix                 # Windows MSIX (wails3 task install:msix:tools)
 ```
