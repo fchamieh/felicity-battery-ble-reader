@@ -18,7 +18,7 @@ shared `fsolar/pkg/fsolar` library — the same code the `fsolar` CLI uses.
 | Go | 1.27+ | `go version` |
 | Node + npm | 20+ | the frontend is Vite 8 |
 | [Task](https://taskfile.dev) | 3.x | Wails v3 drives builds through `Taskfile.yml` |
-| `wails3` CLI | v3.0.0 | `go install github.com/wailsapp/wails/v3/cmd/wails3@latest` |
+| `wails3` CLI | v3.1.0 | `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0` |
 | WebView2 runtime | any recent | preinstalled on Windows 11; `wails3 doctor` reports it |
 
 No C compiler is needed on Windows: the build runs `CGO_ENABLED=0` and Bluetooth
