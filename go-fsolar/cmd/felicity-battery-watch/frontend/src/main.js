@@ -302,6 +302,8 @@ function clearReadingFields() {
 
 // switchTransport asks the backend to change transport, then mirrors it in
 // the UI. Any live link is closed first — the battery serves one client.
+// The backend is told for both modes: Scan() rejects Bluetooth scans while
+// the backend is still in TCP mode, so flipping only the local UI would fail.
 async function switchTransport(mode) {
   if (mode === transport) return;
   clearAutoRetry();
@@ -314,12 +316,21 @@ async function switchTransport(mode) {
     connectedId = null;
     stopCountdown();
   }
-  setTransportUI(mode);
   showView('scan');
   renderDevices([]);
+  try {
+    await BatteryService.SetTransport(
+      mode, tcpHostInput.value.trim(), Number(tcpPortInput.value) || 0);
+  } catch (err) {
+    // Leave the UI on the old mode rather than showing a mode the backend
+    // did not accept (e.g. a scan was still in progress).
+    console.error(err);
+    showError(errorMessage(err));
+    return;
+  }
+  setTransportUI(mode);
   if (mode === 'tcp') {
     scanStatus.textContent = 'Set the host and port, then press Connect.';
-    await applyTcpSettings();
   } else {
     scanStatus.textContent = 'Ready to scan.';
     doScan();
