@@ -2,6 +2,10 @@
 # files LF in the repo AND the working tree stops core.autocrlf=true (set in the
 # system Git-for-Windows config) from flagging phantom modifications after
 # every tidy/format run. Attributes here take precedence over core.autocrlf.
-*.go   text eol=lf
-go.mod text eol=lf
-go.sum text eol=lf
+*.go          text eol=lf
+go.mod        text eol=lf
+go.sum        text eol=lf
+
+# Shell scripts must stay LF — a CRLF shebang breaks them on macOS/Linux.
+*.sh          text eol=lf
+.gitattributes text eol=lf
