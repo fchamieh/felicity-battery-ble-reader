@@ -57,6 +57,12 @@ func main() {
 			TitleBar:                application.MacTitleBarHiddenInset,
 		},
 		BackgroundColour: application.NewRGB(6, 7, 15),
+
+		// Linux: force CPU (software) rendering in the webview — WebKit2GTK crashes
+		// on some GPU drivers otherwise (wailsapp/wails#2977).
+		Linux: application.LinuxWindow{
+			WebviewGpuPolicy: application.WebviewGpuPolicyNever,
+		},
 		URL:              "/",
 	})
 
