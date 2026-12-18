@@ -122,6 +122,30 @@ func TestScanIsBluetoothOnly(t *testing.T) {
 	}
 }
 
+func TestScanRefusedWhileWatching(t *testing.T) {
+	s := &BatteryService{mode: TransportBLE, watching: true}
+	if _, err := s.Scan(1); err == nil {
+		t.Error("expected Scan to refuse while a watch session is active")
+	}
+}
+
+func TestConnectRejectsBadAddress(t *testing.T) {
+	s := &BatteryService{mode: TransportBLE}
+	if err := s.Connect("not-an-address"); err == nil {
+		t.Error("expected Connect to reject an invalid address")
+	}
+	if got := s.GetConnectionStatus(); got.Connected {
+		t.Error("failed Connect must not leave a watch session running")
+	}
+}
+
+func TestFetchReadingRequiresDevice(t *testing.T) {
+	s := &BatteryService{mode: TransportBLE}
+	if _, err := s.fetchReading(); err == nil {
+		t.Error("expected a BLE read without a selected device to fail")
+	}
+}
+
 func TestSplitHostPort(t *testing.T) {
 	cases := []struct {
 		in     string

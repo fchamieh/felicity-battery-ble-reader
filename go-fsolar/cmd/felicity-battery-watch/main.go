@@ -14,9 +14,10 @@ import (
 var assets embed.FS
 
 func main() {
-	// Optional launch flags. WiFi/TCP is the default; each reading does a
-	// fresh connect → request → disconnect cycle to tolerate flaky hotspot
-	// links.
+	// Optional launch flags. WiFi/TCP is the default. Scanning is always
+	// on-demand from the UI, and both transports read over a fresh
+	// connect → request → disconnect cycle to tolerate flaky links and keep
+	// the BLE GATT link down between polls.
 	//
 	//	felicity-battery-watch -via tcp -host 127.0.0.1 -port 53970
 	//	felicity-battery-watch -via ble
@@ -47,8 +48,8 @@ func main() {
 	})
 
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: "Felicity Battery Watch",
-		Width: 640,
+		Title:  "Felicity Battery Watch",
+		Width:  640,
 		Height: 720,
 		Mac: application.MacWindow{
 			InvisibleTitleBarHeight: 50,

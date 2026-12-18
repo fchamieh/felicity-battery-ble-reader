@@ -109,7 +109,13 @@ body {
 #tcp-port { width: 92px; }
 .transport-hint { margin: 0; color: var(--muted); font-size: 0.82rem; line-height: 1.5; }
 .transport-hint strong { color: var(--text); font-weight: 700; }
-.transport-bar, .seg, .seg-btn, .tcp-fields, .field, .field input { --wails-draggable: no-drag; }
+.transport-bar, .seg, .seg-btn, .tcp-fields, .field, .field input, .toggle, .toggle input { --wails-draggable: no-drag; }
+.toggle {
+    display: inline-flex; align-items: center; gap: 0.5rem;
+    color: var(--muted); font-size: 0.85rem; cursor: pointer; margin: -0.2rem 0 0.4rem;
+}
+.toggle[hidden] { display: none; }
+.toggle input { accent-color: var(--accent-2); width: 16px; height: 16px; margin: 0; cursor: pointer; }
 .device-list[hidden] { display: none; }
 
 .device-list { display: flex; flex-direction: column; gap: 0.6rem; }
@@ -135,6 +141,9 @@ body {
     font-size: 0.68rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
     color: #ff7a8f; background: rgba(255,45,114,0.14); border: 1px solid rgba(255,45,114,0.32);
     border-radius: 999px; padding: 2px 8px;
+}
+.badge-other {
+    color: var(--muted); background: rgba(255,255,255,0.06); border-color: var(--glass-border);
 }
 .device-side { text-align: right; display: flex; flex-direction: column; gap: 0.2rem; align-items: flex-end; }
 .device-rssi { color: #2ee59d; font-size: 0.95rem; }
@@ -214,6 +223,17 @@ body.soc-focus .gauge-card {
 .gauge-kwh-label { color: var(--muted); font-size: 0.78rem; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 700; }
 .num-kwh { font-size: 2.2rem; }
 .gauge-unit { color: var(--muted); font-weight: 700; }
+.focus-status {
+    display: none;
+    margin-top: 0.9rem;
+    align-items: center; justify-content: center; gap: 0.45rem;
+    color: var(--muted); font-size: 0.82rem; line-height: 1.35;
+}
+.focus-status-icon::before { content: '●'; color: var(--muted); font-size: 0.7em; }
+.focus-status.is-ok .focus-status-icon::before { color: #2ee59d; }
+.focus-status.is-warn { color: #ffcf70; }
+.focus-status.is-warn .focus-status-icon::before { content: '⚠'; color: var(--accent); font-size: 1em; animation: pulse 1.2s ease-in-out infinite; }
+body.soc-focus .focus-status { display: flex; }
 
 .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
 .stat {

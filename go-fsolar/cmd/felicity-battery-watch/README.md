@@ -4,9 +4,10 @@ Cross-platform desktop monitor for Felicity Solar batteries. Watch pack SOC (%) 
 remaining energy (kWh) every 60 s over the battery's **WiFi hotspot (TCP, default)**
 or over **Bluetooth LE**.
 
-WiFi mode is flaky-link safe: each scheduled reading opens a fresh TCP connection,
-requests realtime data, and closes the connection before the next poll. This avoids
-half-closed sockets on the battery's single-client monitor port.
+WiFi mode and Bluetooth mode are both flaky-link safe: each scheduled reading
+opens a fresh connection, requests realtime data, and closes the connection
+before the next poll. This avoids half-closed sockets on the battery's
+single-client monitor port and keeps the BLE GATT link down between readings.
 
 Built with [Wails v3](https://wails.io) (vanilla JS + Vite frontend) on top of the
 shared `fsolar/pkg/fsolar` library — the same code the `fsolar` CLI uses.
@@ -79,11 +80,20 @@ is ready.
 ## Usage — Bluetooth LE
 
 1. Windows Settings → **Bluetooth on**; power the battery within range.
-2. Switch to **Bluetooth** and press **Scan 10s** → Felicity batteries advertise as
-   `F` + DevSN (e.g. `F072604825024250800`), strongest RSSI first.
-3. Tap one → it connects and shows SOC %, remaining kWh, voltage, current and capacity.
-4. Readings repeat every 60 s over a persistent BLE link; **Read now** fetches at once,
-   **Disconnect / Back** returns to scanning.
+2. Switch to **Bluetooth** and press **Scan 10s**. Scanning is on-demand only — it
+   never starts automatically. Felicity batteries advertise as `F` + DevSN (e.g.
+   `F072604825024250800`) and are listed strongest RSSI first. Other Bluetooth
+   devices are hidden by default; tick **Show all Bluetooth devices** to reveal
+   them from the same scan.
+3. Tap a Felicity battery → the app performs a connect → read → disconnect cycle
+   and shows SOC %, remaining kWh, voltage, current and capacity. If the first
+   read fails, the app stays on the scan list with the error so you can tap the
+   device again.
+4. Readings repeat every 60 s, each over a fresh BLE link (nothing stays
+   connected between polls). **Read now** does an immediate connect/read/disconnect;
+   **Disconnect / Back** returns to scanning. Double-click the gauge card for the
+   frameless SOC-only view, which also shows the last successful read time or a
+   warning sign with the error when a read fails.
 
 The BLE service is `6e6f736a-4643-4d44-8fa9-0fafd005e455`, write characteristic `ISRX`
 (handle `0x11`), notifications from `ISTX` (handle `0x0E`) — see
@@ -115,9 +125,11 @@ bin/felicity-battery-watch.exe -via ble              # Bluetooth
 ```
 
 The battery serves **one TCP client at a time** and does not recover well from a
-half-closed socket. WiFi watch mode handles this by using a fresh connection per
-reading (`connect → request → disconnect`) and retrying on the normal 60 s schedule
-when a read fails. Press **Disconnect** / switch transport to stop watching.
+half-closed socket. Both WiFi watch mode and Bluetooth watch mode use a fresh
+connection per reading (`connect → request → disconnect`) and retry on the
+normal 60 s schedule when a later read fails. The app does not scan, connect,
+or watch automatically on startup; press **Scan** / **Connect** explicitly.
+Press **Disconnect** / **Back** or switch transport to stop watching.
 
 ## Formula
 
@@ -143,13 +155,13 @@ Pack (EMS) values are preferred when the device reports them; the per-battery
 
 | Method | Purpose |
 |---|---|
-| `Scan(seconds)` | BLE scan (refused in TCP mode) → `[]BatteryDevice` |
-| `Connect(deviceID)` | connect a scanned BLE device (persistent BLE link) |
+| `Scan(seconds)` | on-demand BLE scan (refused while watching or in TCP mode) → `[]BatteryDevice` |
+| `Connect(deviceID)` | start BLE watch (fresh connect/read/disconnect per poll); fails without starting a watch if the first read fails |
 | `ConnectTCP(host, port)` | start WiFi watch (fresh connect/read/disconnect per poll) |
 | `SetTransport(mode, host, port)` | `ble` \| `tcp`; stops any live link/watch first |
 | `GetTransport()` | active mode, endpoint, connected/watching flag |
-| `GetReading()` | one realtime snapshot (TCP does a one-shot cycle) |
-| `Disconnect()` | stop BLE link or TCP watch |
+| `GetReading()` | one realtime snapshot (either transport does a one-shot connect/read/disconnect) |
+| `Disconnect()` | stop BLE link/watch or TCP watch |
 
 Push events: `battery:devices`, `battery:reading`, `battery:connection`,
 `battery:transport`.

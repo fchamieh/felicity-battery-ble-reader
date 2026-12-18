@@ -29,18 +29,23 @@
         </label>
       </div>
     </div>
-    <p id="transport-hint" class="transport-hint">Bluetooth LE — the battery advertises as <strong>F&lt;DevSN&gt;</strong>.</p>
+    <p id="transport-hint" class="transport-hint">Bluetooth LE — the battery advertises as <strong>F&lt;DevSN&gt;</strong>. Each reading connects, reads, then disconnects.</p>
 
     <div class="scan-controls">
       <button id="scan-btn" class="btn">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8.5a5 5 0 0 0 0 7"/><path d="M8.5 5.5a9 9 0 0 0 0 13"/><path d="M12 9a3 3 0 0 0 0 6"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
         <span id="scan-btn-label">Scan 10s</span>
       </button>
-      <span id="scan-status" class="scan-status">Scanning…</span>
+      <span id="scan-status" class="scan-status">Ready to scan.</span>
     </div>
 
+    <label id="show-all-wrap" class="toggle" hidden>
+      <input id="show-all-devices" type="checkbox"/>
+      <span>Show all Bluetooth devices</span>
+    </label>
+
     <div id="device-list" class="device-list">
-      <div class="empty-state" id="empty-state">No devices yet. Run a scan and Felicity batteries will appear here.</div>
+      <div class="empty-state" id="empty-state">No devices yet. Press Scan and Felicity batteries will appear here.</div>
     </div>
   </section>
 
@@ -69,6 +74,10 @@
       <div class="gauge-kwh">
         <span class="gauge-kwh-label">Remaining</span>
         <span><span id="kwh-value" class="num num-kwh">--</span> <span class="gauge-unit">kWh</span></span>
+      </div>
+      <div id="focus-status" class="focus-status">
+        <span class="focus-status-icon" aria-hidden="true"></span>
+        <span id="focus-status-text">Waiting for first reading…</span>
       </div>
     </div>
 

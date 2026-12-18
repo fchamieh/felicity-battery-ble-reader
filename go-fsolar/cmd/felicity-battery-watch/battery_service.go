@@ -39,13 +39,13 @@ type BatteryDevice struct {
 
 // BatteryReading is one decoded realtime snapshot.
 type BatteryReading struct {
-	SOC           float64 `json:"soc"`
-	Voltage       float64 `json:"voltage"`
-	Current       float64 `json:"current"`
-	CapacityAh    float64 `json:"capacityAh"`
-	RemainingKWh  float64 `json:"remainingKWh"`
-	DevSN         string  `json:"devSn"`
-	Timestamp     string  `json:"timestamp"`
+	SOC          float64 `json:"soc"`
+	Voltage      float64 `json:"voltage"`
+	Current      float64 `json:"current"`
+	CapacityAh   float64 `json:"capacityAh"`
+	RemainingKWh float64 `json:"remainingKWh"`
+	DevSN        string  `json:"devSn"`
+	Timestamp    string  `json:"timestamp"`
 }
 
 // BatteryConnection is the link state snapshot emitted on change.
@@ -73,29 +73,30 @@ func init() {
 	application.RegisterEvent[TransportInfo]("battery:transport")
 }
 
-// BatteryService drives one link to the battery — Bluetooth LE or the WiFi
-// hotspot's plain TCP socket — and exposes it to the frontend.
+// BatteryService drives one watch session to the battery — Bluetooth LE or
+// the WiFi hotspot's plain TCP socket — and exposes it to the frontend.
 //
-// BLE keeps a persistent connection and polls on it. WiFi/TCP mode is
-// deliberately different: the battery's hotspot serves one client and does
-// not recover well from flaky/half-closed sockets (common on phone/AP
-// bridges), so each scheduled reading does a fresh connect → realtime
-// request → disconnect cycle.
+// Both transports are deliberately short-lived: each scheduled reading does a
+// fresh connect → realtime request → disconnect cycle. The battery's hotspot
+// serves one client and does not recover well from flaky/half-closed sockets
+// (common on phone/AP bridges), and leaving a BLE GATT link open for minutes
+// wastes power and makes reconnects flakier. Between polls nothing is
+// connected.
 type BatteryService struct {
-	mu          sync.Mutex
-	mode        string // TransportBLE (default) or TransportTCP
-	ble         *fsolar.Client
-	tcp         *fsolar.TCPClient
-	bleReady    bool
-	host        string
-	port        int
-	deviceID    string
-	scanning    bool
-	pollStop    chan struct{}
-	pollDone    chan struct{}
-	userClose   bool
-	tcpWatching bool       // TCP "watch" loop active (connect-read-disconnect per poll)
-	tcpMu       sync.Mutex // serializes TCP connect/read/disconnect cycles
+	mu       sync.Mutex
+	mode     string // TransportBLE (default) or TransportTCP
+	ble      *fsolar.Client
+	tcp      *fsolar.TCPClient
+	bleReady bool
+	host     string
+	port     int
+	deviceID string
+	scanning bool
+	pollStop chan struct{}
+	pollDone chan struct{}
+	watching bool       // a watch session (per-read polling loop) is active
+	tcpMu    sync.Mutex // serializes TCP connect/read/disconnect cycles
+	bleMu    sync.Mutex // serializes BLE connect/read/disconnect cycles
 }
 
 // NewBatteryService returns a service preconfigured for a transport.
@@ -217,7 +218,7 @@ func (s *BatteryService) GetTransport() TransportInfo {
 		DeviceID: s.deviceID,
 	}
 	link := s.linkLocked()
-	info.Connected = s.tcpWatching || (link != nil && link.Connected())
+	info.Connected = s.watching || (link != nil && link.Connected())
 	s.mu.Unlock()
 	return info
 }
@@ -234,9 +235,10 @@ func (s *BatteryService) SetTransport(mode, host string, port int) error {
 		return fmt.Errorf("scan in progress: wait for it to finish before switching transport")
 	}
 	oldLink := s.linkLocked()
+	oldMode := s.mode
 	oldID := s.deviceID
 	rememberedHost, rememberedPort := s.host, s.port
-	live := s.tcpWatching || oldID != "" || (oldLink != nil && oldLink.Connected())
+	live := s.watching || oldID != "" || (oldLink != nil && oldLink.Connected())
 	s.mu.Unlock()
 
 	// Empty arguments keep the remembered endpoint rather than resetting it.
@@ -256,19 +258,16 @@ func (s *BatteryService) SetTransport(mode, host string, port int) error {
 	s.mode, s.host, s.port = newMode, newHost, newPort
 	s.defaultsLocked()
 	if live {
-		s.userClose = true
+		s.watching = false
 		s.deviceID = ""
-		s.tcpWatching = false
 	}
 	s.mu.Unlock()
 
 	if live {
 		s.stopPolling()
 		var closeErr string
-		if oldLink != nil {
-			if cerr := oldLink.Close(); cerr != nil {
-				closeErr = cerr.Error()
-			}
+		if cerr := s.closeLink(oldLink, oldMode); cerr != nil {
+			closeErr = cerr.Error()
 		}
 		s.emit("battery:connection", BatteryConnection{
 			Connected: false,
@@ -281,12 +280,14 @@ func (s *BatteryService) SetTransport(mode, host string, port int) error {
 }
 
 // ensureBLE lazily creates the BLE client and enables the local adapter.
+// No OnDisconnect callback is installed: every link is opened and closed by a
+// single read cycle, so a transport-level disconnect is always self-inflicted
+// and the poll loop reports real read failures instead.
 func (s *BatteryService) ensureBLE() (*fsolar.Client, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ble == nil {
 		s.ble = fsolar.NewClient()
-		s.ble.SetOnDisconnect(s.onLinkClosed)
 	}
 	if !s.bleReady {
 		if err := s.ble.Enable(); err != nil {
@@ -296,6 +297,27 @@ func (s *BatteryService) ensureBLE() (*fsolar.Client, error) {
 	}
 	s.mode = TransportBLE
 	return s.ble, nil
+}
+
+// closeLink closes a link unless a read cycle currently owns it; in that case
+// the cycle's deferred Close tears the link down instead of racing with it.
+func (s *BatteryService) closeLink(link fsolar.Link, mode string) error {
+	if link == nil {
+		return nil
+	}
+	switch mode {
+	case TransportBLE:
+		if !s.bleMu.TryLock() {
+			return nil
+		}
+		defer s.bleMu.Unlock()
+	case TransportTCP:
+		if !s.tcpMu.TryLock() {
+			return nil
+		}
+		defer s.tcpMu.Unlock()
+	}
+	return link.Close()
 }
 
 // ensureTCP lazily creates the TCP client and points it at host:port.
@@ -319,41 +341,10 @@ func (s *BatteryService) ensureTCP(host string, port int) (*fsolar.TCPClient, er
 	return s.tcp, nil
 }
 
-// onLinkClosed is the disconnect handler BLE reports through. TCP mode
-// manages connect-read-disconnect cycles itself and does not use this.
-func (s *BatteryService) onLinkClosed(err error) {
-	s.mu.Lock()
-	// userClose is set by Disconnect/SetTransport so a deliberate close is
-	// not reported as a drop.
-	userClose := s.userClose
-	s.userClose = false
-	id := s.deviceID
-	mode := s.mode
-	s.mu.Unlock()
-
-	if mode == TransportTCP {
-		return
-	}
-
-	s.stopPolling()
-	if userClose {
-		return
-	}
-	if err == nil {
-		err = fmt.Errorf("connection closed")
-	}
-	if id != "" {
-		s.emit("battery:connection", BatteryConnection{
-			Connected: false,
-			DeviceID:  id,
-			Error:     err.Error(),
-		})
-	}
-}
-
 // Scan discovers BLE devices for durationSec seconds (clamped to 1..30s)
 // and returns them sorted Felicity-first, then by RSSI. Incremental
-// "battery:devices" events are emitted as new devices appear.
+// "battery:devices" events are emitted as new devices appear. Scanning is
+// on-demand only — the frontend calls this when the user presses Scan.
 //
 // Bluetooth-only: there is nothing to discover on a TCP socket, so in TCP
 // mode this explains itself rather than silently doing nothing.
@@ -362,18 +353,14 @@ func (s *BatteryService) Scan(durationSec int) ([]BatteryDevice, error) {
 		return nil, fmt.Errorf(
 			"scanning is Bluetooth-only — over WiFi use Connect (%s:%d)", info.Host, info.Port)
 	}
-	client, err := s.ensureBLE()
-	if err != nil {
-		return nil, err
-	}
 	s.mu.Lock()
 	if s.scanning {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("scan already in progress")
 	}
-	if s.deviceID != "" && client.Connected() {
+	if s.watching {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("connected: disconnect before scanning")
+		return nil, fmt.Errorf("watch in progress: disconnect before scanning")
 	}
 	s.scanning = true
 	s.mu.Unlock()
@@ -382,6 +369,11 @@ func (s *BatteryService) Scan(durationSec int) ([]BatteryDevice, error) {
 		s.scanning = false
 		s.mu.Unlock()
 	}()
+
+	client, err := s.ensureBLE()
+	if err != nil {
+		return nil, err
+	}
 
 	if durationSec <= 0 {
 		durationSec = 10
@@ -452,28 +444,56 @@ func sortDevices(devices []BatteryDevice) {
 	})
 }
 
-// Connect links to the Bluetooth device with the given ID and starts the
-// 60 s polling loop; the first reading is emitted immediately.
+// Connect starts a Bluetooth watch for the device with the given ID. Every
+// reading — including the first — does a fresh connect → realtime request →
+// disconnect cycle; between polls nothing is connected. If the initial read
+// fails, no watch is started and the error is returned so the UI stays on the
+// scan list and the user can try again.
 func (s *BatteryService) Connect(deviceID string) error {
-	client, err := s.ensureBLE()
-	if err != nil {
-		return err
-	}
 	s.mu.Lock()
-	if s.deviceID == deviceID && client.Connected() {
+	if s.scanning {
 		s.mu.Unlock()
+		return fmt.Errorf("scan in progress: wait for it to finish before connecting")
+	}
+	already := s.watching && s.mode == TransportBLE && s.deviceID == deviceID
+	s.mu.Unlock()
+	if already {
 		return nil
 	}
+
+	if _, err := parseAddress(deviceID); err != nil {
+		return err
+	}
+	if _, err := s.ensureBLE(); err != nil {
+		return err
+	}
+
+	// Stop any previous watch before (re)targeting.
+	s.stopPolling()
+	s.mu.Lock()
+	s.watching = false
+	s.deviceID = ""
 	s.mu.Unlock()
 
-	addr, err := parseAddress(deviceID)
+	reading, err := s.fetchReadingBLEOnce(deviceID)
 	if err != nil {
 		return err
 	}
-	if err := client.Connect(addr); err != nil {
-		return err
-	}
-	s.afterConnected(deviceID)
+
+	s.mu.Lock()
+	s.mode = TransportBLE
+	s.deviceID = deviceID
+	s.watching = true
+	host, port := s.host, s.port
+	s.mu.Unlock()
+
+	s.startPolling(60)
+
+	s.emit("battery:connection", BatteryConnection{Connected: true, DeviceID: deviceID})
+	s.emit("battery:transport", TransportInfo{
+		Mode: TransportBLE, Host: host, Port: port, Connected: true, DeviceID: deviceID,
+	})
+	s.emit("battery:reading", reading)
 	return nil
 }
 
@@ -503,7 +523,7 @@ func (s *BatteryService) ConnectTCP(host string, port int) error {
 
 	target := net.JoinHostPort(s.rememberedHost(), strconv.Itoa(s.rememberedPort()))
 	s.mu.Lock()
-	already := s.tcpWatching && s.deviceID == target && s.mode == TransportTCP
+	already := s.watching && s.deviceID == target && s.mode == TransportTCP
 	s.mu.Unlock()
 	if already {
 		return nil
@@ -531,8 +551,7 @@ func (s *BatteryService) ConnectTCP(host string, port int) error {
 	s.mu.Lock()
 	s.mode = TransportTCP
 	s.deviceID = target
-	s.tcpWatching = true
-	s.userClose = false
+	s.watching = true
 	host, port = s.host, s.port
 	s.mu.Unlock()
 
@@ -556,58 +575,21 @@ func (s *BatteryService) ConnectTCP(host string, port int) error {
 	return nil
 }
 
-// afterConnected records a persistent BLE link, starts the poll loop and
-// pulls the first sample. A failed first sample is reported but not fatal:
-// polling retries.
-func (s *BatteryService) afterConnected(deviceID string) {
-	s.mu.Lock()
-	s.deviceID = deviceID
-	s.userClose = false
-	mode, host, port := s.mode, s.host, s.port
-	s.mu.Unlock()
-
-	s.startPolling(60)
-
-	s.emit("battery:connection", BatteryConnection{Connected: true, DeviceID: deviceID})
-	s.emit("battery:transport", TransportInfo{
-		Mode: mode, Host: host, Port: port, Connected: true, DeviceID: deviceID,
-	})
-
-	if reading, err := s.fetchReading(); err == nil {
-		s.emit("battery:reading", reading)
-	} else {
-		s.emit("battery:connection", BatteryConnection{
-			Connected: true,
-			DeviceID:  deviceID,
-			Error:     err.Error(),
-		})
-	}
-}
-
 // Disconnect ends the link/watch and stops polling.
 func (s *BatteryService) Disconnect() error {
 	s.mu.Lock()
-	hasDevice := s.deviceID != "" || s.tcpWatching
+	hasDevice := s.deviceID != "" || s.watching
 	link := s.linkLocked()
-	s.userClose = true
-	s.tcpWatching = false
+	mode := s.mode
+	s.watching = false
 	s.mu.Unlock()
 
 	s.stopPolling()
 
-	var err error
-	if link != nil {
-		// Close returns an error only if the transport's own teardown fails;
-		// the link is usually going down anyway. Keep the deviceID so a
-		// deliberate close is distinguishable from an unexpected drop, then
-		// clear it.
-		if cerr := link.Close(); cerr != nil {
-			err = cerr
-		}
-	}
+	err := s.closeLink(link, mode)
+
 	s.mu.Lock()
 	s.deviceID = ""
-	s.tcpWatching = false
 	s.mu.Unlock()
 	if hasDevice || err == nil {
 		s.emit("battery:connection", BatteryConnection{Connected: false})
@@ -656,12 +638,12 @@ func (s *BatteryService) fetchReadingTCPOnce() (BatteryReading, error) {
 	return parseReadingPayload(doc, time.Now())
 }
 
-// GetConnectionStatus reports the current link state.
+// GetConnectionStatus reports the current watch/link state.
 func (s *BatteryService) GetConnectionStatus() BatteryConnection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	link := s.linkLocked()
-	connected := s.tcpWatching || (link != nil && link.Connected())
+	connected := s.watching || (link != nil && link.Connected())
 	return BatteryConnection{Connected: connected, DeviceID: s.deviceID}
 }
 
@@ -682,17 +664,40 @@ func (s *BatteryService) StopPolling() {
 func (s *BatteryService) fetchReading() (BatteryReading, error) {
 	s.mu.Lock()
 	mode := s.mode
-	tcpWatching := s.tcpWatching
-	link := s.linkLocked()
+	id := s.deviceID
 	s.mu.Unlock()
 
-	if mode == TransportTCP || tcpWatching {
+	if mode == TransportTCP {
 		return s.fetchReadingTCPOnce()
 	}
-	if link == nil || !link.Connected() {
-		return BatteryReading{}, fmt.Errorf("not connected")
+	return s.fetchReadingBLEOnce(id)
+}
+
+// fetchReadingBLEOnce performs one BLE connect → realtime request →
+// disconnect cycle for the target device. The GATT link is only up for the
+// duration of the read.
+func (s *BatteryService) fetchReadingBLEOnce(deviceID string) (BatteryReading, error) {
+	if deviceID == "" {
+		return BatteryReading{}, fmt.Errorf("no Bluetooth device selected")
 	}
-	doc, err := link.Request(fsolar.CmdRealtime, 15*time.Second)
+	addr, err := parseAddress(deviceID)
+	if err != nil {
+		return BatteryReading{}, err
+	}
+	client, err := s.ensureBLE()
+	if err != nil {
+		return BatteryReading{}, err
+	}
+
+	s.bleMu.Lock()
+	defer s.bleMu.Unlock()
+
+	if err := client.Connect(addr); err != nil {
+		return BatteryReading{}, err
+	}
+	defer client.Close()
+
+	doc, err := client.Request(fsolar.CmdRealtime, 15*time.Second)
 	if err != nil {
 		return BatteryReading{}, err
 	}
@@ -717,11 +722,16 @@ func (s *BatteryService) startPolling(intervalSec int) {
 				return
 			case <-ticker.C:
 				reading, err := s.fetchReading()
+				select {
+				case <-stop:
+					return
+				default:
+				}
 				if err != nil {
 					s.mu.Lock()
 					id := s.deviceID
 					link := s.linkLocked()
-					connected := s.tcpWatching || (link != nil && link.Connected())
+					connected := s.watching || (link != nil && link.Connected())
 					s.mu.Unlock()
 					s.emit("battery:connection", BatteryConnection{
 						Connected: connected,
@@ -811,13 +821,13 @@ func parseReadingPayload(doc string, now time.Time) (BatteryReading, error) {
 	status := fsolar.ReadStatus(obj)
 	remaining := soc / 100 * voltage * capacityAh / 1000
 	return BatteryReading{
-		SOC:           soc,
-		Voltage:       voltage,
-		Current:       current,
-		CapacityAh:    capacityAh,
-		RemainingKWh:  remaining,
-		DevSN:         status.DevSN,
-		Timestamp:     now.Format(time.RFC3339),
+		SOC:          soc,
+		Voltage:      voltage,
+		Current:      current,
+		CapacityAh:   capacityAh,
+		RemainingKWh: remaining,
+		DevSN:        status.DevSN,
+		Timestamp:    now.Format(time.RFC3339),
 	}, nil
 }
 

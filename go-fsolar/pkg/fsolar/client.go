@@ -207,7 +207,9 @@ func (c *Client) Connect(address bluetooth.Address) error {
 // resetDevice drops a half-open link so the next attempt starts clean.
 func (c *Client) resetDevice() {
 	if c.device != nil {
-		_ = c.device.Disconnect()
+		if c.Connected() {
+			_ = c.device.Disconnect()
+		}
 		c.device = nil
 	}
 	c.tx = nil
@@ -360,16 +362,22 @@ func (c *Client) SetOnNotify(fn func(doc string)) { c.OnNotify = fn }
 // SetOnDisconnect installs the link-loss callback (Link method).
 func (c *Client) SetOnDisconnect(fn func(err error)) { c.OnDisconnect = fn }
 
-// Close ends the connection.
+// Close ends the connection. Safe to call twice and after a failed Connect,
+// matching TCPClient.Close: repeated calls must not double-release the native
+// device (Windows and Linux release handles inside Disconnect).
 func (c *Client) Close() error {
-	if c.device != nil {
-		if err := c.device.Disconnect(); err != nil {
+	c.mu.Lock()
+	dev := c.device
+	connected := c.connected
+	c.device = nil
+	c.connected = false
+	c.mu.Unlock()
+
+	if dev != nil && connected {
+		if err := dev.Disconnect(); err != nil {
 			return friendly(err)
 		}
 	}
-	c.mu.Lock()
-	c.connected = false
-	c.mu.Unlock()
 	return nil
 }
 
