@@ -1,0 +1,118 @@
+# Linux-only cross-compile image for Wails v3 (slim variant of Dockerfile.cross).
+#
+# Skips Zig, the macOS SDK and garble — those are only needed for darwin/windows
+# targets. Use Dockerfile.cross if you want one image for everything.
+#
+# golang:1.27-trixie matches the module's `go 1.27.0` directive: official golang
+# images set GOTOOLCHAIN=local, so an older base (e.g. the 1.26 in
+# Dockerfile.cross) refuses to build this module instead of auto-downloading.
+#
+# Usage (from the go-fsolar root, see build-linux.ps1):
+#   podman build -t wails-cross-linux -f build/docker/Dockerfile.linux build/docker/
+#   podman run --rm -w /work/cmd/felicity-battery-watch -v <go-fsolar-root>:/work \
+#       -e APP_NAME=felicity-battery-watch wails-cross-linux linux amd64
+
+FROM golang:1.27-trixie
+
+# Install GCC and the GTK/WebKit dev packages.
+# Debian 13 (trixie) provides the GTK >= 4.14 API baseline required by the
+# default Linux backend of Wails v3 (GTK4 + WebKitGTK 6.0); the GTK3/4.1 pair
+# is kept for parity with Dockerfile.cross in case a build tag selects it.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl xz-utils pkg-config gcc libc6-dev \
+    libgtk-3-dev libwebkit2gtk-4.1-dev \
+    libgtk-4-dev libwebkitgtk-6.0-dev \
+    nodejs npm \
+    xvfb fonts-dejavu-core \
+    && pkg-config --atleast-version=4.14 gtk4 \
+    && pkg-config --exists webkitgtk-6.0 \
+    && pkg-config --exists gtk+-3.0 \
+    && pkg-config --exists webkit2gtk-4.1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Build script — kept verbatim in sync with Dockerfile.cross so both images
+# behave identically for linux targets.
+COPY <<'SCRIPT' /usr/local/bin/build.sh
+#!/bin/sh
+set -e
+
+OS=${1:-darwin}
+ARCH=${2:-arm64}
+
+case "${OS}-${ARCH}" in
+    darwin-arm64|darwin-aarch64)
+        export CC=zcc-darwin-arm64
+        export GOARCH=arm64
+        export GOOS=darwin
+        ;;
+    darwin-amd64|darwin-x86_64)
+        export CC=zcc-darwin-amd64
+        export GOARCH=amd64
+        export GOOS=darwin
+        ;;
+    linux-arm64|linux-aarch64)
+        export CC=gcc
+        export GOARCH=arm64
+        export GOOS=linux
+        ;;
+    linux-amd64|linux-x86_64)
+        export CC=gcc
+        export GOARCH=amd64
+        export GOOS=linux
+        ;;
+    windows-arm64|windows-aarch64)
+        export CC=zcc-windows-arm64
+        export GOARCH=arm64
+        export GOOS=windows
+        ;;
+    windows-amd64|windows-x86_64)
+        export CC=zcc-windows-amd64
+        export GOARCH=amd64
+        export GOOS=windows
+        ;;
+    *)
+        echo "Usage: <os> <arch>"
+        echo "  os: darwin, linux, windows"
+        echo "  arch: amd64, arm64"
+        exit 1
+        ;;
+esac
+
+export CGO_ENABLED=1
+export CGO_CFLAGS="-w"
+
+# Build frontend if exists and not already built (host may have built it)
+if [ -d "frontend" ] && [ -f "frontend/package.json" ] && [ ! -d "frontend/dist" ]; then
+    (cd frontend && npm install --silent && npm run build --silent)
+fi
+
+# Build
+APP=${APP_NAME:-$(basename $(pwd))}
+mkdir -p bin
+
+EXT=""
+LDFLAGS="-s -w"
+if [ "$GOOS" = "windows" ]; then
+    EXT=".exe"
+    LDFLAGS="-s -w -H windowsgui"
+fi
+
+TAGS="production"
+if [ -n "$EXTRA_TAGS" ]; then
+    TAGS="${TAGS},${EXTRA_TAGS}"
+fi
+
+COMPILER="go build"
+if [ "$OBFUSCATED" = "true" ]; then
+    COMPILER="garble ${GARBLE_ARGS} build"
+    TAGS="${TAGS},wails_obfuscated"
+fi
+
+${COMPILER} -tags "$TAGS" -trimpath -buildvcs=false -ldflags="$LDFLAGS" -o bin/${APP}-${GOOS}-${GOARCH}${EXT} .
+echo "Built: bin/${APP}-${GOOS}-${GOARCH}${EXT}"
+SCRIPT
+RUN chmod +x /usr/local/bin/build.sh
+
+WORKDIR /app
+ENTRYPOINT ["/usr/local/bin/build.sh"]
+CMD ["linux", "amd64"]
